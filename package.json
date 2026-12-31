@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-77625",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Magpie/OpenCode provider plugin for 77625 Router: sign-in, daily check-in credits and remaining balance.",
   "type": "module",
   "main": "./index.mjs",
