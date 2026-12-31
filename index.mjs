@@ -44,7 +44,9 @@ function failed(error) {
   return { type: "failed", error: safeError(error) };
 }
 
-export const SevenSevenAuthPlugin = async ({ client }) => ({
+export const SevenSevenAuthPlugin = async (input = {}) => {
+  const { client, magpie } = input;
+  return {
   config: async (cfg) => {
     cfg.provider ??= {};
     cfg.provider[PROVIDER_ID] ??= {
@@ -228,7 +230,7 @@ export const SevenSevenAuthPlugin = async ({ client }) => ({
         return { error: safeError(error) };
       }
       try {
-        return await runUsage(auth, { client, hostScoped: true });
+        return await runUsage(auth, { client, hostScoped: true, magpie });
       } catch (error) {
         if (error?.signIn) throw error;
         return { error: safeError(error) };
@@ -240,13 +242,37 @@ export const SevenSevenAuthPlugin = async ({ client }) => ({
       try {
         auth = await getAuth();
       } catch {
-        return { outcome: "failed", message: "无法读取账号登录信息" };
+        return { outcome: "failed", signIn: "kept", until: Date.now() + 30 * 60_000, message: "无法读取账号登录信息" };
       }
       try {
-        const r = await runCheckin(auth, { client, hostScoped: true }); return r;
+        const r = await runCheckin(auth, { client, hostScoped: true, magpie });
+        return { ...r, until: r?.until || nextBeijingMidnightMs() };
       } catch (error) {
-        if (error?.signIn) throw error;
-        return { outcome: "failed", message: safeError(error) };
+        // Never throw bare signIn:"expired" from checkin: Go checkinBudgetFailed turns a
+        // thrown error into outcome:"failed" with NO until (retried every 30 min even
+        // after signing out). Return a settled outcome carrying signIn + until instead.
+        if (error?.signIn === "expired") {
+          return {
+            outcome: "inactive",
+            signIn: "expired",
+            until: nextBeijingMidnightMs(),
+            message: `77625 登录已失效，请重新登录：${safeError(error)}`,
+          };
+        }
+        const status = Number(error?.status ?? 0);
+        if (error?.cfChallenge || status === 403) {
+          return {
+            outcome: "captcha",
+            signIn: "kept",
+            until: Date.now() + 6 * 3600_000,
+            message: `签到触发安全验证或拦截：${safeError(error)}`.slice(0, 240),
+          };
+        }
+        if (status === 429 || error?.code === "rate_limited") {
+          const secs = Math.max(1800, Number(error?.retryAfter) || 1800);
+          return { outcome: "failed", signIn: "kept", until: Date.now() + secs * 1000, message: safeError(error) };
+        }
+        return { outcome: "failed", signIn: "kept", until: Date.now() + 3600_000, message: safeError(error) };
       }
     },
   },
@@ -255,7 +281,7 @@ export const SevenSevenAuthPlugin = async ({ client }) => ({
     id: PROVIDER_ID,
     async models(provider, { auth } = {}) {
       try {
-        const dynamic = await listModels(auth, { client });
+        const dynamic = await listModels(auth, { client, magpie });
         return dynamic ?? provider?.models ?? FALLBACK_MODELS;
       } catch (error) {
         if (error?.signIn) throw error;
@@ -263,7 +289,8 @@ export const SevenSevenAuthPlugin = async ({ client }) => ({
       }
     },
   },
-});
+  };
+};
 
 // Test hook: never export helper functions besides the plugin itself, or the
 // Magpie loader will treat each one as a plugin.
